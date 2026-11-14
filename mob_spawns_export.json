@@ -1,0 +1,126 @@
+{
+	"scene_name": "MMOWorldLevel",
+	"exported_at_unix": 1794320000,
+	"spawners_count": 3,
+	"spawners": [
+		{
+			"spawner_id": 1,
+			"mob_type_id": "goblin_warrior",
+			"custom_max_hp": 80,
+			"custom_attack_damage": 12,
+			"attack_cooldown_ms": 2000,
+			"spawn_count": 3,
+			"respawn_seconds": 20.0,
+			"spawn_radius": 6.0,
+			"position": {
+				"x": -12.0,
+				"y": 0.0,
+				"z": -10.0
+			},
+			"loop_patrol": true,
+			"waypoints": [
+				{ "x": -16.0, "y": 0.0, "z": -14.0 },
+				{ "x": -8.0, "y": 0.0, "z": -13.0 },
+				{ "x": -9.0, "y": 0.0, "z": -6.0 },
+				{ "x": -15.0, "y": 0.0, "z": -7.0 }
+			],
+			"is_boss": false,
+			"moveset": [],
+			"enrage_phases": []
+		},
+		{
+			"spawner_id": 2,
+			"mob_type_id": "forest_wolf",
+			"custom_max_hp": 60,
+			"custom_attack_damage": 18,
+			"attack_cooldown_ms": 1600,
+			"spawn_count": 2,
+			"respawn_seconds": 15.0,
+			"spawn_radius": 8.0,
+			"position": {
+				"x": 14.0,
+				"y": 0.0,
+				"z": -12.0
+			},
+			"loop_patrol": true,
+			"waypoints": [
+				{ "x": 9.0, "y": 0.0, "z": -12.0 },
+				{ "x": 14.0, "y": 0.0, "z": -18.0 },
+				{ "x": 20.0, "y": 0.0, "z": -12.0 },
+				{ "x": 14.0, "y": 0.0, "z": -7.0 }
+			],
+			"is_boss": false,
+			"moveset": [],
+			"enrage_phases": []
+		},
+		{
+			"spawner_id": 3,
+			"mob_type_id": "boss_dragon_warlord",
+			"custom_max_hp": 8000,
+			"custom_attack_damage": 65,
+			"attack_cooldown_ms": 2200,
+			"spawn_count": 1,
+			"respawn_seconds": 60.0,
+			"spawn_radius": 12.0,
+			"position": {
+				"x": 0.0,
+				"y": 0.0,
+				"z": -22.0
+			},
+			"loop_patrol": true,
+			"waypoints": [
+				{ "x": -6.0, "y": 0.0, "z": -22.0 },
+				{ "x": 0.0, "y": 0.0, "z": -28.0 },
+				{ "x": 6.0, "y": 0.0, "z": -22.0 },
+				{ "x": 0.0, "y": 0.0, "z": -16.0 }
+			],
+			"is_boss": true,
+			"moveset": [
+				{
+					"skill_id": "ground_slam",
+					"display_name": "Earthquake Slam",
+					"anim_name": "ground_slam",
+					"damage": 85,
+					"aoe_radius": 6.5,
+					"cooldown_ms": 5000
+				},
+				{
+					"skill_id": "fire_breath",
+					"display_name": "Inferno Breath",
+					"anim_name": "fire_breath",
+					"damage": 125,
+					"aoe_radius": 8.5,
+					"cooldown_ms": 8000
+				},
+				{
+					"skill_id": "whirlwind",
+					"display_name": "Cyclone Whirl",
+					"anim_name": "whirlwind",
+					"damage": 70,
+					"aoe_radius": 10.0,
+					"cooldown_ms": 10000
+				}
+			],
+			"enrage_phases": [
+				{
+					"phase_index": 1,
+					"phase_name": "Phase 2: Blazing Fury",
+					"hp_percent_trigger": 50,
+					"transition_anim": "enrage",
+					"attack_speed_bonus_percent": 30,
+					"damage_bonus_percent": 25,
+					"broadcast_message": "Dragon Warlord enters Phase 2: Blazing Fury!"
+				},
+				{
+					"phase_index": 2,
+					"phase_name": "Phase 3: Final Frenzy",
+					"hp_percent_trigger": 20,
+					"transition_anim": "enrage",
+					"attack_speed_bonus_percent": 60,
+					"damage_bonus_percent": 50,
+					"broadcast_message": "Dragon Warlord enters Final Frenzy!"
+				}
+			]
+		}
+	]
+}

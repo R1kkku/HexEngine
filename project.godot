@@ -1,0 +1,30 @@
+; Engine configuration file.
+; It's best edited using the editor UI and not directly,
+; but you can also edit it by hand.
+
+config_version=5
+
+[application]
+
+config/name="HexEngine Engine (Godot 4 & SpacetimeDB MMORPG)"
+config/description="Faithful port of HexEngine Engine to Godot 4 with SpacetimeDB authoritative server integration for MMORPGs."
+config/version="1.0.0"
+run/main_scene="res://demo/scenes/mmo_world_level.tscn"
+config/features=PackedStringArray("4.3", "Forward Plus")
+
+[editor_plugins]
+
+enabled=PackedStringArray("res://addons/hex_engine/plugin.cfg")
+
+[layer_names]
+
+3d_physics/layer_1="World"
+3d_physics/layer_2="Players"
+3d_physics/layer_3="Enemies"
+3d_physics/layer_4="Obstacles"
+3d_physics/layer_5="SightBlockers"
+
+[navigation]
+
+3d/default_navigation_layer=1
+

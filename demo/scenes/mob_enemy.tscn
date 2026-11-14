@@ -1,0 +1,128 @@
+[gd_scene load_steps=16 format=3 uid="uid://d1g4a3bmob1e1"]
+
+[ext_resource type="Script" path="res://addons/hex_engine/core/hex_ai.gd" id="1_hex"]
+[ext_resource type="Script" path="res://addons/hex_engine/behaviours/normal_state_behaviour.gd" id="2_normal"]
+[ext_resource type="Script" path="res://addons/hex_engine/behaviours/alert_state_behaviour.gd" id="3_alert"]
+[ext_resource type="Script" path="res://addons/hex_engine/behaviours/attack_state_behaviour.gd" id="4_attack"]
+[ext_resource type="Script" path="res://addons/hex_engine/behaviours/hit_state_behaviour.gd" id="5_hit"]
+[ext_resource type="Script" path="res://addons/hex_engine/behaviours/surprised_state_behaviour.gd" id="6_surp"]
+[ext_resource type="Script" path="res://addons/hex_engine/behaviours/distracted_state_behaviour.gd" id="7_dist"]
+[ext_resource type="Script" path="res://addons/hex_engine/additives/hex_health.gd" id="8_health"]
+
+[sub_resource type="CapsuleShape3D" id="CapsuleShape3D_1"]
+radius = 0.5
+height = 1.8
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_1"]
+albedo_color = Color(0.85, 0.25, 0.2, 1)
+roughness = 0.4
+
+[sub_resource type="CapsuleMesh" id="CapsuleMesh_1"]
+material = SubResource("StandardMaterial3D_1")
+radius = 0.5
+height = 1.8
+
+[sub_resource type="Animation" id="Animation_idle"]
+resource_name = "idle"
+length = 1.0
+loop_mode = 1
+
+[sub_resource type="Animation" id="Animation_walk"]
+resource_name = "walk"
+length = 0.8
+loop_mode = 1
+
+[sub_resource type="Animation" id="Animation_run"]
+resource_name = "run"
+length = 0.6
+loop_mode = 1
+
+[sub_resource type="Animation" id="Animation_attack"]
+resource_name = "attack_1"
+length = 0.8
+
+[sub_resource type="Animation" id="Animation_slam"]
+resource_name = "ground_slam"
+length = 1.2
+
+[sub_resource type="Animation" id="Animation_breath"]
+resource_name = "fire_breath"
+length = 1.4
+
+[sub_resource type="Animation" id="Animation_spin"]
+resource_name = "whirlwind"
+length = 1.0
+
+[sub_resource type="Animation" id="Animation_enrage"]
+resource_name = "enrage"
+length = 1.5
+
+[sub_resource type="Animation" id="Animation_hit"]
+resource_name = "hit"
+length = 0.4
+
+[sub_resource type="Animation" id="Animation_death"]
+resource_name = "death"
+length = 1.2
+
+[sub_resource type="AnimationLibrary" id="AnimationLibrary_1"]
+_data = {
+"attack_1": SubResource("Animation_attack"),
+"death": SubResource("Animation_death"),
+"enrage": SubResource("Animation_enrage"),
+"fire_breath": SubResource("Animation_breath"),
+"ground_slam": SubResource("Animation_slam"),
+"hit": SubResource("Animation_hit"),
+"idle": SubResource("Animation_idle"),
+"run": SubResource("Animation_run"),
+"walk": SubResource("Animation_walk"),
+"whirlwind": SubResource("Animation_spin")
+}
+
+[node name="MobEnemy" type="CharacterBody3D" node_paths=PackedStringArray("nav_agent", "anim_player", "collision_shape")]
+collision_layer = 4
+collision_mask = 7
+script = ExtResource("1_hex")
+nav_agent = NodePath("NavigationAgent3D")
+anim_player = NodePath("AnimationPlayer")
+collision_shape = NodePath("CollisionShape3D")
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.9, 0)
+shape = SubResource("CapsuleShape3D_1")
+
+[node name="MeshInstance3D" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.9, 0)
+mesh = SubResource("CapsuleMesh_1")
+
+[node name="NavigationAgent3D" type="NavigationAgent3D" parent="."]
+path_desired_distance = 0.5
+target_desired_distance = 0.8
+avoidance_enabled = true
+
+[node name="AnimationPlayer" type="AnimationPlayer" parent="."]
+libraries = {
+"": SubResource("AnimationLibrary_1")
+}
+
+[node name="HexHealth" type="Node" parent="."]
+script = ExtResource("8_health")
+max_health = 100.0
+
+[node name="NormalStateBehaviour" type="Node" parent="."]
+script = ExtResource("2_normal")
+
+[node name="AlertStateBehaviour" type="Node" parent="."]
+script = ExtResource("3_alert")
+
+[node name="AttackStateBehaviour" type="Node" parent="."]
+script = ExtResource("4_attack")
+
+[node name="HitStateBehaviour" type="Node" parent="."]
+script = ExtResource("5_hit")
+
+[node name="SurprisedStateBehaviour" type="Node" parent="."]
+script = ExtResource("6_surp")
+
+[node name="DistractedStateBehaviour" type="Node" parent="."]
+script = ExtResource("7_dist")

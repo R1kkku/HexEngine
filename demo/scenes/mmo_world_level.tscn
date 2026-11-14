@@ -1,0 +1,174 @@
+[gd_scene load_steps=20 format=3 uid="uid://c3m7m0w0r1d1e"]
+
+[ext_resource type="Script" path="res://demo/scripts/player_controller.gd" id="1_player"]
+[ext_resource type="Script" path="res://addons/hex_engine/spawner/hex_mob_spawner_3d.gd" id="2_spawner"]
+[ext_resource type="Script" path="res://addons/hex_engine/networking/spacetimedb_bridge.gd" id="3_bridge"]
+[ext_resource type="PackedScene" uid="uid://d1g4a3bmob1e1" path="res://demo/scenes/mob_enemy.tscn" id="4_mobscene"]
+[ext_resource type="Script" path="res://demo/scripts/mmo_hud.gd" id="5_hud"]
+[ext_resource type="Script" path="res://addons/hex_engine/core/hex_boss_skill.gd" id="6_skill"]
+[ext_resource type="Script" path="res://addons/hex_engine/core/hex_enrage_phase.gd" id="7_enrage"]
+
+[sub_resource type="NavigationMesh" id="NavigationMesh_1"]
+vertices = PackedVector3Array(-49, 0.5, -49, -49, 0.5, 49, 49, 0.5, 49, 49, 0.5, -49)
+polygons = [PackedInt32Array(0, 1, 2), PackedInt32Array(0, 2, 3)]
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_ground"]
+size = Vector3(100, 1, 100)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_ground"]
+albedo_color = Color(0.2, 0.35, 0.22, 1)
+
+[sub_resource type="BoxMesh" id="BoxMesh_ground"]
+material = SubResource("StandardMaterial3D_ground")
+size = Vector3(100, 1, 100)
+
+[sub_resource type="CapsuleShape3D" id="CapsuleShape3D_player"]
+radius = 0.4
+height = 1.8
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_player"]
+albedo_color = Color(0.2, 0.45, 0.9, 1)
+
+[sub_resource type="CapsuleMesh" id="CapsuleMesh_player"]
+material = SubResource("StandardMaterial3D_player")
+radius = 0.4
+height = 1.8
+
+[sub_resource type="Resource" id="Resource_slam"]
+script = ExtResource("6_skill")
+skill_id = "ground_slam"
+display_name = "Earthquake Slam"
+anim_name = "ground_slam"
+damage = 85
+aoe_radius = 6.5
+cooldown_seconds = 5.0
+telegraph_color = Color(1, 0.2, 0.1, 0.7)
+
+[sub_resource type="Resource" id="Resource_breath"]
+script = ExtResource("6_skill")
+skill_id = "fire_breath"
+display_name = "Inferno Breath"
+anim_name = "fire_breath"
+damage = 125
+aoe_radius = 8.5
+cooldown_seconds = 8.0
+telegraph_color = Color(1, 0.6, 0.1, 0.7)
+
+[sub_resource type="Resource" id="Resource_spin"]
+script = ExtResource("6_skill")
+skill_id = "whirlwind"
+display_name = "Cyclone Whirl"
+anim_name = "whirlwind"
+damage = 70
+aoe_radius = 10.0
+cooldown_seconds = 10.0
+telegraph_color = Color(0.8, 0.2, 0.9, 0.7)
+
+[sub_resource type="Resource" id="Resource_enrage1"]
+script = ExtResource("7_enrage")
+phase_index = 1
+phase_name = "Phase 2: Blazing Fury"
+hp_percent_trigger = 50
+transition_anim = "enrage"
+attack_speed_bonus_percent = 30
+damage_bonus_percent = 25
+broadcast_message = "Dragon Warlord enters Phase 2: Blazing Fury!"
+
+[sub_resource type="Resource" id="Resource_enrage2"]
+script = ExtResource("7_enrage")
+phase_index = 2
+phase_name = "Phase 3: Final Frenzy"
+hp_percent_trigger = 20
+transition_anim = "enrage"
+attack_speed_bonus_percent = 60
+damage_bonus_percent = 50
+broadcast_message = "Dragon Warlord enters Final Frenzy!"
+
+[node name="MMOWorldLevel" type="Node3D"]
+
+[node name="DirectionalLight3D" type="DirectionalLight3D" parent="."]
+transform = Transform3D(0.866, -0.353, 0.353, 0, 0.707, 0.707, -0.5, -0.612, 0.612, 0, 20, 0)
+shadow_enabled = true
+
+[node name="SpacetimeDBBridge" type="Node" parent="."]
+script = ExtResource("3_bridge")
+client_mob_scene = ExtResource("4_mobscene")
+
+[node name="MMOHud" type="CanvasLayer" parent="." node_paths=PackedStringArray("player", "bridge")]
+script = ExtResource("5_hud")
+player = NodePath("../Player")
+bridge = NodePath("../SpacetimeDBBridge")
+
+[node name="NavigationRegion3D" type="NavigationRegion3D" parent="."]
+navigation_mesh = SubResource("NavigationMesh_1")
+
+[node name="Ground" type="StaticBody3D" parent="NavigationRegion3D"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.5, 0)
+collision_layer = 1
+collision_mask = 7
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="NavigationRegion3D/Ground"]
+shape = SubResource("BoxShape3D_ground")
+
+[node name="MeshInstance3D" type="MeshInstance3D" parent="NavigationRegion3D/Ground"]
+mesh = SubResource("BoxMesh_ground")
+
+[node name="Player" type="CharacterBody3D" parent="." node_paths=PackedStringArray("bridge")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.1, 8)
+collision_layer = 2
+collision_mask = 5
+script = ExtResource("1_player")
+bridge = NodePath("../SpacetimeDBBridge")
+threat_multiplier = 1.0
+is_tank_role = false
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="Player"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.9, 0)
+shape = SubResource("CapsuleShape3D_player")
+
+[node name="MeshInstance3D" type="MeshInstance3D" parent="Player"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.9, 0)
+mesh = SubResource("CapsuleMesh_player")
+
+[node name="Camera3D" type="Camera3D" parent="Player"]
+transform = Transform3D(1, 0, 0, 0, 0.866, 0.5, 0, -0.5, 0.866, 0, 4.5, 6)
+
+[node name="GoblinSpawner_Camp" type="Node3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -12, 0, -10)
+script = ExtResource("2_spawner")
+mob_type_id = "goblin_warrior"
+custom_max_hp = 80
+custom_attack_damage = 12
+spawn_count = 3
+respawn_seconds = 20.0
+spawn_radius = 6.0
+custom_waypoints = PackedVector3Array(-4, 0, -4, 4, 0, -3, 3, 0, 4, -3, 0, 3)
+
+[node name="WolfSpawner_Forest" type="Node3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 14, 0, -12)
+script = ExtResource("2_spawner")
+mob_type_id = "forest_wolf"
+custom_max_hp = 60
+custom_attack_damage = 18
+spawn_count = 2
+respawn_seconds = 15.0
+spawn_radius = 8.0
+custom_waypoints = PackedVector3Array(-5, 0, 0, 0, 0, -6, 6, 0, 0, 0, 0, 5)
+
+[node name="BossSpawner_DragonWarlord" type="Node3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -22)
+script = ExtResource("2_spawner")
+mob_type_id = "boss_dragon_warlord"
+is_boss = true
+custom_max_hp = 8000
+custom_attack_damage = 65
+attack_cooldown_seconds = 2.2
+spawn_count = 1
+respawn_seconds = 60.0
+spawn_radius = 12.0
+moveset = [SubResource("Resource_slam"), SubResource("Resource_breath"), SubResource("Resource_spin")]
+enrage_phases = [SubResource("Resource_enrage1"), SubResource("Resource_enrage2")]
+custom_waypoints = PackedVector3Array(-6, 0, 0, 0, 0, -6, 6, 0, 0, 0, 0, 6)
+
+[node name="LocalMobExample" parent="." instance=ExtResource("4_mobscene")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -8)
