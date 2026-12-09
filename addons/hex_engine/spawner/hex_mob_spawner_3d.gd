@@ -61,7 +61,7 @@ const HexEnragePhase = preload("res://addons/hex_engine/core/hex_enrage_phase.gd
 		update_gizmos()
 
 ## Waypoints for patrol. If empty, any child Marker3D nodes will be auto-collected!
-@export var custom_waypoints: Array<Vector3> = []:
+@export var custom_waypoints: Array[Vector3] = []:
 	set(val):
 		custom_waypoints = val
 		update_gizmos()
@@ -179,9 +179,9 @@ func to_spawner_data(spawner_index: int) -> Dictionary:
 	return {
 		"spawner_id": spawner_index,
 		"mob_type_id": mob_type_id,
-		"custom_max_hp": custom_max_hp,
-		"custom_attack_damage": custom_attack_damage,
-		"attack_cooldown_ms": int(attack_cooldown_seconds * 1000.0),
+		"max_hp": float(custom_max_hp),
+		"attack_damage": float(custom_attack_damage),
+		"attack_cooldown": attack_cooldown_seconds,
 		"spawn_count": spawn_count,
 		"respawn_seconds": respawn_seconds,
 		"spawn_radius": spawn_radius,

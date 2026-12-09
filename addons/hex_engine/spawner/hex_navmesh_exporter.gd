@@ -18,6 +18,7 @@ static func export_level_obstacles(scene_root: Node) -> String:
 	_find_static_colliders_recursive(scene_root, obstacle_boxes)
 	
 	var payload = {
+		"zone": str(scene_root.get_meta("hex_zone", scene_root.name)),
 		"scene_name": scene_root.name,
 		"exported_at_unix": Time.get_unix_time_from_system(),
 		"obstacle_count": obstacle_boxes.size(),

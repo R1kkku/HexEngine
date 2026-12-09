@@ -27,10 +27,10 @@ func to_dict() -> Dictionary:
 	return {
 		"phase_index": phase_index,
 		"phase_name": phase_name,
-		"hp_percent_trigger": hp_percent_trigger,
+		"hp_fraction": hp_percent_trigger / 100.0,
 		"transition_anim": transition_anim,
-		"attack_speed_bonus_percent": attack_speed_bonus_percent,
-		"damage_bonus_percent": damage_bonus_percent,
+		"attack_speed_bonus": attack_speed_bonus_percent / 100.0,
+		"damage_bonus": damage_bonus_percent / 100.0,
 		"broadcast_message": broadcast_message
 	}
 

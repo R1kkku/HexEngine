@@ -52,23 +52,23 @@ In an MMORPG, **clients must never calculate mob AI or decide hit points**.
                                            v
 +-----------------------------------------------------------------------------------+
 |                             SPACETIMEDB SERVER                                    |
-|  1. Tables: mob_definition, mob_spawn, mob_entity, mob_threat, mob_loot_drop      |
-|  2. 100ms Scheduled Tick (tick_mobs reducer):                                     |
-|     - Server Culling: sleeps if no players within 65m activation radius           |
-|     - Calculates distance to players, FOV cones, threat tables                    |
-|     - Executes HexEngine State Machine (Normal -> Alert -> Attack -> Hit -> Death)|
-|     - Avoids static obstacle boxes exported from Godot                            |
-|     - Evaluates attack range & cooldowns; applies damage to player                |
-|     - Awards XP, drops loot, and automatically respawns dead mobs                 |
-|  3. Pushes row updates & action events to subscribed clients via WebSockets       |
+|  1. Tables: mob_definition, mob_spawn, mob_entity (public, slim), mob_action      |
+|     (event), mob_brain + mob_threat (private)                                     |
+|  2. 100ms scheduled tick (hex_tick, internal only):                               |
+|     - Sleeps mobs with no player within 75 m (bosses never sleep)                 |
+|     - View cones, hearing, threat, attack slots, call for help, leash, flee       |
+|     - Telegraphed attacks (wind-up), boss movesets, enrage phases, respawn        |
+|     - Mob hits go through the host's damage_target (its blocks / armour / death)  |
+|  3. Player hits: the HOST decides the damage, then calls hex::damage_mob()        |
+|  4. Pushes row updates & action events to subscribed clients via WebSockets       |
 +---------------------+---------------------------------------+---------------------+
                       |                                       |
            WebSockets | Binary Stream              WebSockets | Binary Stream
                       v                                       v
 +---------------------------------------+   +---------------------------------------+
 |            GODOT CLIENT 1             |   |            GODOT CLIENT 2             |
-|  - SpacetimeDBBridge receives updates |   |  - SpacetimeDBBridge receives updates |
-|  - Spawns HexClientMob puppets        |   |  - Spawns HexClientMob puppets        |
+|  - HexMobSync mirrors mob_entity rows |   |  - HexMobSync mirrors mob_entity rows |
+|  - One HexClientMob puppet per mob    |   |  - One HexClientMob puppet per mob    |
 |  - Cardboard Impostor LOD (30m-65m)   |   |  - Cardboard Impostor LOD (30m-65m)   |
 |  - Smooth dead-reckoning interpolation|   |  - Smooth dead-reckoning interpolation|
 |  - Plays animations (Walk, Run, Swing)|   |  - Plays animations (Walk, Run, Swing)|
@@ -98,11 +98,13 @@ In an MMORPG, **clients must never calculate mob AI or decide hit points**.
 1. In Godot, click **Project > Tools > Export Spawners to SpacetimeDB**.
 2. It generates `res://mob_spawns_export.json`.
 3. Click **Project > Tools > Export Level Obstacles to SpacetimeDB** to export walls/rocks into `res://level_obstacles_export.json`.
-4. In your terminal, call the SpacetimeDB reducers:
+4. In your terminal, import them as the database owner (an empty zone = the export's own zone):
    ```bash
-   spacetime call hex_mmo init_spawns --file mob_spawns_export.json
-   spacetime call hex_mmo init_obstacles --file level_obstacles_export.json
+   spacetime call -s local hex-demo hex_import_spawns '""' "$(jq -Rs . mob_spawns_export.json)"
+   spacetime call -s local hex-demo hex_import_obstacles '""' "$(jq -Rs . level_obstacles_export.json)"
    ```
+   Importing a zone again replaces its spawns, mobs and obstacles. A spawner's custom HP / damage / cooldown
+   apply to its own mobs only; its moveset and enrage phases are stored per mob type.
 
 ---
 
@@ -150,15 +152,18 @@ HexEngine_Godot_SpacetimeDB/
 │   │   └── hex_navmesh_exporter.gd        # 1-Click static obstacles exporter for SpacetimeDB
 │   └── networking/
 │       ├── hex_client_mob.gd              # Cardboard LOD client puppet for MMO
-│       └── spacetimedb_bridge.gd          # WebSocket bridge for SpacetimeDB
+│       ├── hex_mob_sync.gd                # One puppet per server mob row (SDK-agnostic)
+│       └── spacetimedb_bridge.gd          # Demo glue for the SpacetimeDB Client SDK addon
 ├── spacetimedb_server/
 │   ├── Cargo.toml                         # Rust module manifest
 │   ├── README.md                          # Server setup & publishing guide
 │   └── src/
-│       ├── lib.rs                         # Database tables, threat, loot, culling & 100ms AI tick
-│       ├── spatial.rs                     # 3D Vector math, FOV, distance & yaw
-│       ├── mob_definition.rs              # Monster template definitions (Goblin, Wolf, Orc)
-│       └── mob_ai.rs                      # Server-side HexEngine state machine types
+│       ├── hex/                           # THE ENGINE: copy into your own module
+│       │   ├── mod.rs                     # tables, 10 Hz AI tick, threat, imports, damage_mob()
+│       │   ├── spatial.rs                 # math on the host's Vector3
+│       │   └── host_api.md                # hooks a host module provides
+│       ├── host.rs                        # the demo's hooks
+│       └── lib.rs                         # the demo module (players, movement, attacks)
 └── demo/
     ├── scenes/
     │   ├── mob_enemy.tscn                 # Pre-configured 3D Mob Scene
@@ -178,18 +183,23 @@ HexEngine_Godot_SpacetimeDB/
 3. Use **WASD** to move, **Left Click** to target and attack, and **Right Click** to throw a distraction rock.
 
 ### 2. Running with SpacetimeDB Authoritative Server
-1. Start SpacetimeDB:
-   ```bash
-   spacetime start
-   ```
-2. Publish the module:
+1. Start SpacetimeDB 2.x (`spacetime start`) and publish the module:
    ```bash
    cd spacetimedb_server
-   spacetime publish hex_mmo
+   cargo build --release --target wasm32-unknown-unknown
+   spacetime publish -s local hex-demo
    ```
-3. Load spawns and obstacles:
+2. Import the demo's spawns (exported from `mmo_world_level.tscn`, zone `MMOWorldLevel`):
    ```bash
-   spacetime call hex_mmo init_spawns --file ../mob_spawns_export.json
-   spacetime call hex_mmo init_obstacles --file ../level_obstacles_export.json
+   spacetime call -s local hex-demo hex_import_spawns '""' "$(jq -Rs . ../mob_spawns_export.json)"
    ```
-4. Run `mmo_world_level.tscn` in Godot. The client connects to `ws://127.0.0.1:3000`, spawns the mobs, and streams movement and combat in real time!
+3. Install the **SpacetimeDB Client SDK** Godot addon (`res://addons/SpacetimeDB`, not shipped here), add the
+   module in its panel (name `hex-demo`, alias `hex_demo`) and generate the bindings.
+4. Run `mmo_world_level.tscn`. `SpacetimeDBBridge` connects (`server_url`, default `http://127.0.0.1:3000`),
+   removes the scene's offline AI mobs and shows the server's mobs as puppets. Without the SDK or bindings the
+   demo plays offline with the local HexAI mobs.
+
+Tested on SpacetimeDB 2.18 (2026-12-09): server tests for import / admin guard / speed check / range /
+cooldowns / aggro / chase / leash / roam / boss moveset + enrage / taunt / distract, and a WebSocket client run
+of the demo scene (6 puppets, offline AI removed, a server-decided hit, re-join resumes at the saved spot,
+death then respawn). A separate WebSocket client test covered the mob death and respawn events.

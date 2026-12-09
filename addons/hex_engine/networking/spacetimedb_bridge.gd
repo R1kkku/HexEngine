@@ -1,10 +1,17 @@
 class_name SpacetimeDBBridge
 extends Node
 
-## SpacetimeDB Connection & Subscription Bridge for Godot 4.
-## Manages WebSocket connection to the SpacetimeDB backend,
-## receives MobEntity updates, Boss Actions, and Loot drops.
-## Spawns and updates visual HexClientMob puppets in the 3D world.
+## Connects the HexEngine demo to a real SpacetimeDB 2.x server running the HexEngine demo module
+## (`spacetimedb_server/`), through the "SpacetimeDB Client SDK" Godot addon (BSATN over WebSockets).
+##
+## Setup (the SDK is not shipped with HexEngine):
+##   1. Install the SpacetimeDB Client SDK addon into `res://addons/SpacetimeDB` and enable it.
+##   2. Publish the module (`spacetime publish hex-demo` in spacetimedb_server/), import the spawns
+##      (Project > Tools > Export Spawners, then `spacetime call hex-demo hex_import_spawns ...`).
+##   3. In the SDK's panel add the module (name `hex-demo`, alias `hex_demo`) and generate the bindings.
+##   4. Run the demo. Without the SDK / bindings the bridge stays offline and the demo plays single-player.
+##
+## Everything here is server-authoritative: attacks send the skill id, never a damage number.
 
 signal connected_to_server()
 signal disconnected_from_server()
@@ -13,199 +20,184 @@ signal mob_despawned(mob_id: int)
 signal loot_received(item_name: String, gold: int, xp: int)
 signal boss_action_triggered(mob_id: int, action_type: String, aoe_radius: float)
 
-@export var server_url: String = "ws://127.0.0.1:3000/v1/database/hex_mmo/subscribe"
+@export var server_url: String = "http://127.0.0.1:3000"
+@export var database: String = "hex-demo"
+@export var zone: String = "MMOWorldLevel"
+@export var player_name: String = "Adventurer"
+## The generated module client of the SDK (module_<alias>_client.gd).
+@export_file("*.gd") var module_client_script: String = "res://spacetime_bindings/schema/module_hex_demo_client.gd"
 @export var auto_connect: bool = true
 @export var client_mob_scene: PackedScene = null
+## The local player. It is moved to where the server has it (re-joining keeps your old spot) and after a
+## refused move. Default: a sibling node named "Player".
+@export var player: Node3D = null
+## Movement reports per second.
+@export var send_rate: float = 10.0
 
-var ws_peer: WebSocketPeer = WebSocketPeer.new()
+var client: Node = null
+var sync: HexMobSync = null
 var is_connected: bool = false
-var active_mobs: Dictionary = {} # mob_entity_id -> HexClientMob
+var my_identity: PackedByteArray = PackedByteArray()
+var active_mobs: Dictionary:
+	get:
+		return sync.mobs if sync else {}
+
+var _joined := false
+## Where a dead character comes back (default: the player's position when the scene starts).
+var respawn_point := Vector3.ZERO
+var _send_t := 0.0
+
 
 func _ready() -> void:
+	if player == null and get_parent():
+		player = get_parent().get_node_or_null("Player") as Node3D
+	if player:
+		respawn_point = player.global_position
 	if auto_connect:
-		connect_to_spacetimedb()
+		connect_to_spacetimedb.call_deferred()
 
 
 func connect_to_spacetimedb(url: String = "") -> void:
 	if not url.is_empty():
 		server_url = url
-	
-	print("[SpacetimeDB Bridge] Connecting to: ", server_url)
-	var err = ws_peer.connect_to_url(server_url)
-	if err != OK:
-		push_warning("[SpacetimeDB Bridge] Connection initiate failed with error code: %d" % err)
-
-
-func _process(_delta: float) -> void:
-	ws_peer.poll()
-	var state = ws_peer.get_ready_state()
-	
-	if state == WebSocketPeer.STATE_OPEN:
-		if not is_connected:
-			is_connected = true
-			connected_to_server.emit()
-			print("[SpacetimeDB Bridge] Connected successfully!")
-			_subscribe_to_tables()
-		
-		while ws_peer.get_available_packet_count() > 0:
-			var packet = ws_peer.get_packet()
-			_handle_packet(packet.get_string_from_utf8())
-			
-	elif state == WebSocketPeer.STATE_CLOSED:
-		if is_connected:
-			is_connected = false
-			disconnected_from_server.emit()
-			print("[SpacetimeDB Bridge] Disconnected from server.")
-
-
-func _subscribe_to_tables() -> void:
-	var sub_msg = {
-		"Subscribe": {
-			"query_strings": [
-				"SELECT * FROM mob_entity",
-				"SELECT * FROM mob_action",
-				"SELECT * FROM mob_loot_drop",
-				"SELECT * FROM player"
-			]
-		}
-	}
-	send_json(sub_msg)
-
-
-func _handle_packet(raw_text: String) -> void:
-	var parsed = JSON.parse_string(raw_text)
-	if not (parsed is Dictionary):
+	if not ResourceLoader.exists(module_client_script):
+		push_warning("[SpacetimeDB Bridge] No SDK bindings at %s: playing offline." % module_client_script)
 		return
-	
-	var data = parsed as Dictionary
-	
-	if data.has("TableUpdate"):
-		var table_name = data["TableUpdate"].get("table_name", "")
-		var updates = data["TableUpdate"].get("updates", [])
-		
-		if table_name == "mob_entity":
-			for row_update in updates:
-				_process_mob_row_update(row_update)
-		elif table_name == "mob_action":
-			for action_row in updates:
-				_process_mob_action(action_row)
-		elif table_name == "mob_loot_drop":
-			for loot_row in updates:
-				_process_loot_drop(loot_row)
-
-
-func _process_mob_row_update(update_data: Dictionary) -> void:
-	var row = update_data.get("row", {})
-	if row.is_empty():
+	var opts_class: Script = _global_class("SpacetimeDBConnectionOptions")
+	if opts_class == null:
+		push_warning("[SpacetimeDB Bridge] SpacetimeDB Client SDK addon not installed: playing offline.")
 		return
-	
-	var entity_id = int(row.get("entity_id", 0))
-	var pos_data = row.get("position", {"x": 0, "y": 0, "z": 0})
-	var new_pos = Vector3(float(pos_data.x), float(pos_data.y), float(pos_data.z))
-	var rot_y = float(row.get("rotation_y", 0.0))
-	var state = int(row.get("state", 0))
-	var hp = int(row.get("current_hp", 100))
-	var mob_type = str(row.get("mob_type_id", "goblin_warrior"))
-	
-	if active_mobs.has(entity_id):
-		var mob = active_mobs[entity_id] as HexClientMob
-		if is_instance_valid(mob):
-			mob.update_from_server(new_pos, rot_y, state, hp)
-	else:
-		_spawn_client_mob(entity_id, mob_type, new_pos, rot_y, state, hp)
+	client = (load(module_client_script) as Script).new()
+	client.set("token_save_path", "user://hex_demo_token.dat")
+	add_child(client)
+	client.connected.connect(_on_connected)
+	client.disconnected.connect(_on_disconnected)
+	client.connection_error.connect(func(code, reason): push_warning("[SpacetimeDB Bridge] %s (%s)" % [reason, code]))
+	var o = opts_class.new()
+	o.one_time_token = false
+	print("[SpacetimeDB Bridge] Connecting to %s (%s)" % [server_url, database])
+	client.connect_db(server_url, database, o)
 
 
-func _spawn_client_mob(entity_id: int, mob_type: String, pos: Vector3, rot_y: float, state: int, hp: int) -> void:
-	var mob_node: HexClientMob = null
-	
-	if client_mob_scene:
-		mob_node = client_mob_scene.instantiate() as HexClientMob
-	else:
-		mob_node = HexClientMob.new()
-	
-	mob_node.name = "Mob_%d_%s" % [entity_id, mob_type]
-	mob_node.mob_entity_id = entity_id
-	mob_node.mob_type_id = mob_type
-	mob_node.global_position = pos
-	mob_node.rotation.y = rot_y
-	
-	add_child(mob_node)
-	active_mobs[entity_id] = mob_node
-	mob_node.update_from_server(pos, rot_y, state, hp)
-	mob_spawned.emit(entity_id, mob_node)
+func _on_connected(identity: PackedByteArray, _token: String) -> void:
+	my_identity = identity
+	var z := zone.replace("'", "''")
+	var sub = client.subscribe(PackedStringArray([
+		"SELECT * FROM mob_entity WHERE zone = '%s'" % z,
+		"SELECT * FROM mob_action WHERE zone = '%s'" % z,
+		"SELECT * FROM demo_player WHERE identity = :sender",
+		"SELECT * FROM loot_event WHERE player = :sender",
+	]))
+	sub.applied.connect(_on_applied, CONNECT_ONE_SHOT)
 
 
-func _process_mob_action(action_data: Dictionary) -> void:
-	var row = action_data.get("row", {})
-	var mob_id = int(row.get("mob_entity_id", 0))
-	var action_type = str(row.get("action_type", ""))
-	var target_id = int(row.get("target_id", 0))
-	var damage = int(row.get("damage", 0))
-	var aoe_radius = float(row.get("aoe_radius", 0.0))
-	
-	if active_mobs.has(mob_id):
-		var mob = active_mobs[mob_id] as HexClientMob
-		if is_instance_valid(mob):
-			mob.handle_server_action(action_type, target_id, damage, aoe_radius)
-			
-	if aoe_radius > 0.0:
-		boss_action_triggered.emit(mob_id, action_type, aoe_radius)
+func _on_applied(_a = null) -> void:
+	is_connected = true
+	# online the server owns every mob: the scene's offline AI mobs go away
+	for n in get_tree().get_nodes_in_group("HexEnemy"):
+		if not n is HexClientMob:
+			n.queue_free()
+	if sync == null:
+		sync = HexMobSync.new()
+		sync.name = "HexMobSync"
+		sync.zone = zone
+		sync.default_mob_scene = client_mob_scene
+		sync.mob_spawned.connect(func(id, m): mob_spawned.emit(id, m))
+		sync.mob_despawned.connect(func(id): mob_despawned.emit(id))
+		sync.mob_action.connect(func(id, what, _t, _d, aoe, _w):
+			if what.begins_with("attack:") or what.begins_with("enrage:"):
+				boss_action_triggered.emit(id, what.get_slice(":", 1), aoe))
+		get_parent().add_child(sync)
+	sync.bind_tables(client.db)
+	client.db.loot_event.on_insert(func(row):
+		if row.player == my_identity:
+			loot_received.emit(row.item_name, row.gold, row.xp))
+	connected_to_server.emit()
+	print("[SpacetimeDB Bridge] Connected, %d mobs in zone '%s'." % [sync.mobs.size(), zone])
 
 
-func _process_loot_drop(loot_data: Dictionary) -> void:
-	var row = loot_data.get("row", {})
-	var item_name = str(row.get("item_name", "Item"))
-	var gold = int(row.get("gold_amount", 0))
-	var xp = int(row.get("xp_awarded", 0))
-	
-	loot_received.emit(item_name, gold, xp)
+func _on_disconnected() -> void:
+	is_connected = false
+	_joined = false
+	if sync:
+		sync.clear()
+	disconnected_from_server.emit()
 
 
-## Attack Reducer Call with configurable threat & skill ID
-func call_attack_mob(mob_id: int, damage: int, threat: int = 0, skill_id: String = "basic_attack") -> void:
-	var threat_val = threat if threat > 0 else damage
-	var reducer_call = {
-		"CallReducer": {
-			"reducer": "player_attack_mob",
-			"args": [mob_id, damage, threat_val, skill_id]
-		}
-	}
-	send_json(reducer_call)
-
-
-## Tank Taunt Reducer Call (Instant 1.5x top threat)
-func call_taunt_mob(mob_id: int) -> void:
-	var reducer_call = {
-		"CallReducer": {
-			"reducer": "player_taunt_mob",
-			"args": [mob_id]
-		}
-	}
-	send_json(reducer_call)
-
-
-## Distraction Call
-func call_distract(point: Vector3, radius: float = 12.0) -> void:
-	var reducer_call = {
-		"CallReducer": {
-			"reducer": "player_distract",
-			"args": [point.x, point.y, point.z, radius]
-		}
-	}
-	send_json(reducer_call)
-
-
-## Reports player transform
+## Movement (throttled to send_rate). The first call joins the zone at that position.
 func send_player_transform(pos: Vector3, rot_y: float) -> void:
-	var reducer_call = {
-		"CallReducer": {
-			"reducer": "update_player_transform",
-			"args": [{"x": pos.x, "y": pos.y, "z": pos.z}, rot_y]
-		}
-	}
-	send_json(reducer_call)
+	if not is_connected:
+		return
+	if not _joined:
+		_joined = true
+		var c = client.reducers.demo_join(player_name, zone, pos)
+		c.on_ok.connect(func(_r = null): _sync_from_server(respawn_point), CONNECT_ONE_SHOT)
+		c.on_ok_empty.connect(func(_r = null): _sync_from_server(respawn_point), CONNECT_ONE_SHOT)
+		return
+	if _resyncing:
+		return
+	var now := Time.get_ticks_msec() / 1000.0
+	if now - _send_t < 1.0 / maxf(send_rate, 1.0):
+		return
+	_send_t = now
+	var m = client.reducers.demo_move(pos, wrapf(rot_y, -PI, PI))
+	m.on_error.connect(func(err: String):
+		if err.contains("too fast") or err.contains("dead"):
+			_sync_from_server(respawn_point), CONNECT_ONE_SHOT)
 
 
-func send_json(dict: Dictionary) -> void:
-	if ws_peer.get_ready_state() == WebSocketPeer.STATE_OPEN:
-		ws_peer.send_text(JSON.stringify(dict))
+## This player's row on the server (null before joining).
+func my_row():
+	return client.db.demo_player.identity.find(my_identity) if is_connected else null
+
+
+var _resyncing := false
+
+
+## Puts the local player where the server has it; a dead character respawns at `fallback`.
+func _sync_from_server(fallback: Vector3) -> void:
+	var row = my_row()
+	if row == null:
+		return
+	if row.hp <= 0.0:
+		_resyncing = true
+		var c = client.reducers.demo_respawn(fallback)
+		var done := func(_r = null):
+			_resyncing = false
+			_snap_player(fallback)
+		c.on_ok.connect(done, CONNECT_ONE_SHOT)
+		c.on_ok_empty.connect(done, CONNECT_ONE_SHOT)
+		c.on_error.connect(func(_e): _resyncing = false, CONNECT_ONE_SHOT)
+		return
+	_snap_player(row.position)
+
+
+func _snap_player(p: Vector3) -> void:
+	if player and is_instance_valid(player):
+		player.global_position = p
+		if player is CharacterBody3D:
+			(player as CharacterBody3D).velocity = Vector3.ZERO
+
+
+## The server picks the damage and threat of `skill_id` and checks range + cooldown; the other arguments are only
+## kept for the old call signature.
+func call_attack_mob(mob_id: int, _damage: int = 0, _threat: int = 0, skill_id: String = "basic_attack") -> void:
+	if is_connected:
+		client.reducers.demo_attack_mob(mob_id, skill_id)
+
+
+func call_taunt_mob(mob_id: int) -> void:
+	if is_connected:
+		client.reducers.demo_taunt(mob_id)
+
+
+func call_distract(point: Vector3, radius: float = 12.0) -> void:
+	if is_connected:
+		client.reducers.demo_distract(point, radius)
+
+
+static func _global_class(class_id: String) -> Script:
+	for c in ProjectSettings.get_global_class_list():
+		if c["class"] == class_id:
+			return load(c["path"])
+	return null

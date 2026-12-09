@@ -1,13 +1,20 @@
 [package]
-name = "spacetimedb_hex_mmo_server"
-version = "0.1.0"
+name = "hex_engine_server"
+version = "0.2.0"
 edition = "2021"
+description = "HexEngine: server-authoritative mob AI for SpacetimeDB 2.x (core in src/hex, demo host in src/lib.rs + src/host.rs)"
 
 [lib]
 crate-type = ["cdylib"]
 
 [dependencies]
-spacetimedb = "1.0.0"
+# SpacetimeDB 2.18 (same as Old New World: the local checkout C:\Projects\spacetimedb). Use `spacetimedb = "2.18"`
+# once that release is on crates.io.
+spacetimedb = { path = "C:/Projects/spacetimedb/crates/bindings", features = ["unstable"] }
+log = "0.4"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 
+[profile.release]
+opt-level = "s"
+lto = true

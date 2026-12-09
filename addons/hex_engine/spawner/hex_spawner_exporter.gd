@@ -27,6 +27,7 @@ static func export_spawners_from_scene(scene_root: Node) -> String:
 		spawner_id += 1
 	
 	var payload = {
+		"zone": zone_of(scene_root),
 		"scene_name": scene_root.name,
 		"exported_at_unix": Time.get_unix_time_from_system(),
 		"spawners_count": export_data.size(),
@@ -55,7 +56,12 @@ static func _find_spawners_recursive(node: Node, results: Array[HexMobSpawner3D]
 		_find_spawners_recursive(child, results)
 
 
-## Returns the SpacetimeDB CLI command to import spawns into a running database.
-static func get_spacetimedb_cli_command(database_name: String = "mmo_server") -> String:
-	return "spacetime call %s init_spawns --file mob_spawns_export.json" % database_name
+## The zone a scene's spawns / obstacles belong to: the scene root's "hex_zone" meta, else its name.
+static func zone_of(scene_root: Node) -> String:
+	return str(scene_root.get_meta("hex_zone", scene_root.name))
+
+
+## Returns the SpacetimeDB CLI command that imports the export (run it as the database owner or a hex admin).
+static func get_spacetimedb_cli_command(database_name: String = "mmo_server", zone: String = "") -> String:
+	return "spacetime call %s hex_import_spawns '\"%s\"' \"$(jq -Rs . mob_spawns_export.json)\"" % [database_name, zone]
 
