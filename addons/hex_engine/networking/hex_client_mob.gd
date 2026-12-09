@@ -31,6 +31,54 @@ const STATE_NAMES: Array[String] = ["normal", "alert", "surprised", "attack", "d
 @export var model_3d_root: Node3D = null
 @export var cardboard_sprite: Sprite3D = null
 
+@export_group("Ground")
+## The server moves mobs on a flat plane (its own height); the puppet stands on the client's floor instead
+## (ray down at its spot, physics layers `ground_mask`, searched `ground_probe_up` above / `ground_probe_down` below).
+@export var snap_to_ground: bool = true
+@export_flags_3d_physics var ground_mask: int = 1
+@export var ground_probe_up: float = 2.0
+@export var ground_probe_down: float = 6.0
+
+@export_group("Locomotion")
+## Ground speed (m/s) the walk / run clips were made for: playback is scaled to the mob's real speed (0 = never scale).
+@export var walk_anim_speed: float = 0.0
+@export var run_anim_speed: float = 0.0
+## Above this speed the run clip is used, below it walk (and idle under idle_below).
+@export var run_above: float = 1.6
+@export var idle_below: float = 0.15
+@export var loco_blend: float = 0.25
+
+## Looping clips chosen every frame from the state + the puppet's speed. Anything else (attack, hit, surprised,
+## death, enrage ...) is a one-shot: it plays to its end, then locomotion takes over again (death holds).
+@export_group("Combat Animation")
+## A plain "attack" cue picks one of these at random (never the same twice in a row); empty = play "attack".
+@export var attack_variants: PackedStringArray = PackedStringArray()
+## Clip -> seconds into it where the blow lands. The clip is sped up / slowed so that moment meets the server's
+## damage (the cue's `windup`), and it may hand over to walking / running `attack_recover` s after it.
+@export var strike_times: Dictionary = {}
+@export var attack_recover: float = 0.35
+## One-shot clip -> longest time (s) it may hold the body before idle / walk / run take over (long hit reactions).
+@export var oneshot_max: Dictionary = {}
+
+const LOCO_CLIPS := ["idle", "walk", "run", "alert_idle", "alert_walk", "combat_idle", "look_around"]
+var _speed := 0.0
+var _last_pos := Vector3.ZERO
+## Movement: the server moves a mob the same distance every AI tick, so the puppet walks at that steady speed
+## (distance per update / server_tick) toward the newest position, speeding up or slowing a little to keep about
+## `follow_ticks` ticks behind. A lerp toward each 10 Hz update (or timing by packet arrival) surges and stalls,
+## and the feet slide.
+@export var server_tick: float = 0.1
+@export var follow_ticks: float = 2.0
+## Farther than this from the server position = teleport (respawn, lag spike).
+@export var snap_distance: float = 4.0
+var _move_speed := 0.0       ## server speed estimate (m/s)
+var _last_update_ms := 0
+var _ground_y := NAN
+var _oneshot_free_at := 0.0     ## time (s) after which locomotion may cut the playing one-shot
+var _oneshot_need_move := false ## ... only if the mob is moving (attack recoveries)
+var _attack_busy_until := 0.0   ## no flinch / hit reaction over a swing until it has landed
+var _last_variant := ""
+
 # Network State Targets
 var target_position: Vector3 = Vector3.ZERO
 var target_rotation_y: float = 0.0
@@ -41,6 +89,8 @@ var max_hp: float = 100.0
 var target_identity: PackedByteArray = PackedByteArray()
 var is_dead: bool = false
 var enrage_phase: int = 0
+## Shown name (the host sets it from mob_definition.name); empty = mob_type_id capitalised.
+var display_name: String = ""
 
 # Visual Overhead UI
 var health_bar_label: Label3D = null
@@ -105,11 +155,57 @@ func _process(delta: float) -> void:
 			return
 	
 	# Smoothly interpolate position (Dead Reckoning)
-	global_position = global_position.lerp(target_position, clampf(interpolation_speed * delta, 0.0, 1.0))
+	var seg_speed := _follow(delta)
+	if snap_to_ground:
+		_stand_on_ground(delta)
+	_speed = lerpf(_speed, seg_speed, clampf(25.0 * delta, 0.0, 1.0))
+	_last_pos = global_position
+	_update_locomotion()
 	
 	# Smoothly interpolate Y rotation
 	if not is_cardboard:
 		rotation.y = lerp_angle(rotation.y, target_rotation_y, clampf(rotation_speed * delta, 0.0, 1.0))
+
+
+## Moves toward the newest server position at the estimated server speed; returns the speed the feet should show.
+func _follow(delta: float) -> float:
+	var to := target_position - global_position
+	to.y = 0.0
+	var dist := to.length()
+	if dist > snap_distance:
+		global_position = Vector3(target_position.x, global_position.y, target_position.z)
+		return 0.0
+	# no update for a few ticks = the server stopped it
+	if Time.get_ticks_msec() - _last_update_ms > int(server_tick * 2500.0):
+		_move_speed = move_toward(_move_speed, 0.0, 4.0 * delta)
+	if dist < 0.005:
+		return 0.0
+	var lag := maxf(_move_speed * server_tick * follow_ticks, 0.02)
+	var spd := maxf(_move_speed, 0.3) * clampf(dist / lag, 0.8, 1.25) if _move_speed > 0.01 else maxf(dist * 4.0, 0.3)
+	var d := minf(spd * delta, dist)
+	global_position += to / dist * d
+	return d / maxf(delta, 0.0001)
+
+
+func _stand_on_ground(delta: float) -> void:
+	var p := global_position
+	var top := Vector3(p.x, maxf(p.y, target_position.y) + ground_probe_up, p.z)
+	var q := PhysicsRayQueryParameters3D.create(top, top + Vector3.DOWN * (ground_probe_up + ground_probe_down), ground_mask)
+	var ex: Array[RID] = [get_rid()]
+	var hit := {}
+	for _i in 4:                                  # stand on the ground, not on a player / mob in the way
+		q.exclude = ex
+		hit = get_world_3d().direct_space_state.intersect_ray(q)
+		if hit.is_empty() or not (hit.collider is CharacterBody3D or hit.collider is PhysicalBone3D):
+			break
+		ex.append(hit.rid)
+		hit = {}
+	if hit.is_empty():
+		_ground_y = NAN
+		return
+	var gy: float = (hit.position as Vector3).y
+	_ground_y = gy if is_nan(_ground_y) else lerpf(_ground_y, gy, clampf(15.0 * delta, 0.0, 1.0))
+	global_position.y = _ground_y
 
 
 func _update_culling_and_cardboard_lod() -> void:
@@ -153,6 +249,11 @@ func _update_culling_and_cardboard_lod() -> void:
 ## Puts the puppet at a server position at once (first row / respawn), no interpolation.
 func snap_to(pos: Vector3, rot_y: float) -> void:
 	global_position = pos
+	_move_speed = 0.0
+	_last_update_ms = 0
+	_ground_y = NAN
+	_last_pos = pos
+	_speed = 0.0
 	rotation.y = rot_y
 	target_position = pos
 	target_rotation_y = rot_y
@@ -163,6 +264,14 @@ func update_from_server(new_pos: Vector3, new_rot_y: float, new_state: int, hp: 
 	# a respawn teleports home: don't slide across the map
 	if server_state == MobState.DEATH and new_state != MobState.DEATH:
 		snap_to(new_pos, new_rot_y)
+	var step := new_pos - target_position
+	step.y = 0.0
+	if step.length() > 0.0005:
+		var now_ms := Time.get_ticks_msec()
+		var ticks := clampf(roundf((now_ms - _last_update_ms) / (server_tick * 1000.0)), 1.0, 3.0) if _last_update_ms > 0 else 1.0
+		var v := step.length() / (server_tick * ticks)
+		_move_speed = v if _move_speed <= 0.01 else lerpf(_move_speed, v, 0.5)
+		_last_update_ms = now_ms
 	target_position = new_pos
 	target_rotation_y = new_rot_y
 	current_hp = hp
@@ -171,7 +280,7 @@ func update_from_server(new_pos: Vector3, new_rot_y: float, new_state: int, hp: 
 		var prefix = ""
 		if is_boss:
 			prefix = "[PHASE %d BOSS] " % (enrage_phase + 1) if enrage_phase > 0 else "[BOSS] "
-		health_bar_label.text = "%s%s [%d / %d]" % [prefix, mob_type_id.capitalize(), ceili(current_hp), ceili(max_hp)]
+		health_bar_label.text = "%s%s [%d / %d]" % [prefix, display_name if display_name != "" else mob_type_id.capitalize(), ceili(current_hp), ceili(max_hp)]
 	
 	if server_state != new_state:
 		var old := server_state
@@ -185,24 +294,55 @@ func _on_server_state_changed(_old_state: int, new_state: int) -> void:
 		health_bar_label.visible = not is_dead and not is_cardboard
 	if is_cardboard or is_culled:
 		return
-	var moving := global_position.distance_to(target_position) > 0.15
 	match new_state:
-		MobState.NORMAL:
-			_play_animation("walk" if moving else "idle")
-		MobState.ALERT:
-			_play_animation("alert_walk" if moving else "alert_idle")
 		MobState.SURPRISED:
 			_play_animation("surprised", 0.1)
-		MobState.ATTACK:
-			_play_animation("run" if moving else "combat_idle")
-		MobState.DISTRACTED:
-			_play_animation("look_around")
 		MobState.HIT:
-			_play_animation("hit", 0.05)
-		MobState.FLEE, MobState.RETURN:
-			_play_animation("run")
+			if Time.get_ticks_msec() / 1000.0 >= _attack_busy_until:
+				_play_animation("hit", 0.08)
 		MobState.DEATH:
 			_play_animation("death", 0.1)
+		_:
+			_update_locomotion()
+
+
+## The looping clip this state + speed wants ("" = leave the current one-shot alone).
+func _loco_clip() -> String:
+	var moving := _speed > idle_below
+	var fast := _speed > run_above
+	match server_state:
+		MobState.NORMAL:
+			return "run" if fast else ("walk" if moving else "idle")
+		MobState.ALERT:
+			return ("run" if fast else "alert_walk") if moving else "alert_idle"
+		MobState.ATTACK, MobState.FLEE, MobState.RETURN:
+			return ("run" if fast else "walk") if moving else "combat_idle"
+		MobState.DISTRACTED:
+			return "walk" if moving else "look_around"
+	return ""
+
+
+func _update_locomotion() -> void:
+	if anim_player == null or is_dead or is_cardboard or is_culled:
+		return
+	var cur := String(anim_player.current_animation)
+	if cur != "" and not cur in LOCO_CLIPS and anim_player.is_playing():
+		var now := Time.get_ticks_msec() / 1000.0
+		if now < _oneshot_free_at or (_oneshot_need_move and _speed <= idle_below):
+			return                               # a one-shot is still playing
+	var want := _loco_clip()
+	if want == "":
+		if anim_player.is_playing():
+			return
+		want = "combat_idle" if server_state == MobState.HIT or server_state == MobState.SURPRISED else "idle"
+	if not anim_player.has_animation(want):
+		want = {"alert_walk": "walk", "alert_idle": "idle", "combat_idle": "idle", "look_around": "idle", "run": "walk"}.get(want, want)
+		if not anim_player.has_animation(want):
+			return
+	var ref := run_anim_speed if want == "run" else (walk_anim_speed if want.ends_with("walk") else 0.0)
+	anim_player.speed_scale = clampf(_speed / ref, 0.3, 3.0) if ref > 0.0 else 1.0
+	if want != cur:
+		anim_player.play(want, loco_blend)
 
 
 ## Plays a server mob_action. "attack:<anim>" / "enrage:<anim>" carry the animation the designer picked; an
@@ -224,16 +364,19 @@ func handle_server_action(action_type: String, damage: float = 0.0, aoe_radius: 
 		"hit":
 			_spawn_floating_damage_number(damage)
 		"flinch":
-			_play_animation("hit", 0.05)
+			if Time.get_ticks_msec() / 1000.0 >= _attack_busy_until:
+				_play_animation("hit", 0.08)
 		"enrage":
 			_spawn_enrage_flash()
 			_play_animation(anim, 0.15)
 		"attack":
 			if aoe_radius > 0.0:
 				_spawn_telegraph_ring(aoe_radius, Color(1.0, 0.3, 0.1, 0.65), maxf(windup, 0.2))
-			_play_animation(anim, 0.1)
+			_play_attack(anim, windup)
 		_:
-			_play_animation(anim, 0.1)
+			# other cues ("alert", "help", ...): play a clip of that name if the model has one, else nothing
+			if anim_player and anim_player.has_animation(anim):
+				_play_animation(anim, 0.1)
 
 
 func _spawn_telegraph_ring(radius: float, color: Color, duration: float = 1.2) -> void:
@@ -283,9 +426,30 @@ func _spawn_floating_damage_number(damage_amt: float) -> void:
 	tween.tween_callback(float_label.queue_free)
 
 
-func _play_animation(anim_name: String, blend_time: float = 0.2) -> void:
+func _play_attack(anim: String, windup: float) -> void:
+	var clip := anim
+	if anim == "attack" and not attack_variants.is_empty():
+		var pool := Array(attack_variants).filter(func(c): return c != _last_variant and anim_player and anim_player.has_animation(c))
+		if not pool.is_empty():
+			clip = pool.pick_random()
+	_last_variant = clip
+	var strike := float(strike_times.get(clip, 0.0))
+	var spd := clampf(strike / windup, 0.6, 2.5) if strike > 0.0 and windup > 0.05 else 1.0
+	_play_animation(clip, 0.12, spd)
+	var now := Time.get_ticks_msec() / 1000.0
+	if strike > 0.0:
+		_attack_busy_until = now + strike / spd
+		_oneshot_free_at = now + (strike + attack_recover) / spd
+		_oneshot_need_move = true
+
+
+func _play_animation(anim_name: String, blend_time: float = 0.2, custom_speed: float = 1.0) -> void:
+	if anim_player and not anim_name in LOCO_CLIPS:
+		anim_player.speed_scale = 1.0           # one-shots at their own pace
+		_oneshot_need_move = false
+		_oneshot_free_at = Time.get_ticks_msec() / 1000.0 + float(oneshot_max.get(anim_name, 1e6)) / custom_speed
 	if anim_player:
 		if anim_player.has_animation(anim_name):
-			anim_player.play(anim_name, blend_time)
+			anim_player.play(anim_name, blend_time, custom_speed)
 		elif anim_player.has_animation("attack_1"):
-			anim_player.play("attack_1", blend_time)
+			anim_player.play("attack_1", blend_time, custom_speed)

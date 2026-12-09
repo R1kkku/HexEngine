@@ -556,6 +556,19 @@ struct SpawnerImport {
     moveset: Vec<SkillImport>,
     #[serde(default)]
     enrage_phases: Vec<EnrageImport>,
+    /// Only used when the spawner creates a new mob type (unknown mob_type_id): shown name and movement.
+    #[serde(default)]
+    display_name: Option<String>,
+    #[serde(default)]
+    patrol_speed: Option<f32>,
+    #[serde(default)]
+    chase_speed: Option<f32>,
+    #[serde(default)]
+    aggro_radius: Option<f32>,
+    #[serde(default)]
+    attack_range: Option<f32>,
+    #[serde(default)]
+    attack_windup: Option<f32>,
 }
 
 #[derive(Deserialize)]
@@ -611,12 +624,19 @@ pub fn hex_import_spawns(ctx: &ReducerContext, zone: String, spawns_json: String
             None => {
                 let boss = it.is_boss;
                 let d = MobDefinition {
-                    mob_type_id: it.mob_type_id.clone(), name: it.mob_type_id.replace('_', " "),
-                    max_hp: pos(it.max_hp).unwrap_or(100.0), patrol_speed: 2.5, chase_speed: 4.5, aggro_radius: 12.0,
-                    fov_deg: if boss { 360.0 } else { 120.0 }, attack_range: if boss { 4.0 } else { 2.0 },
+                    mob_type_id: it.mob_type_id.clone(),
+                    name: it.display_name.clone().map(|n| n.trim().chars().take(40).collect::<String>())
+                        .filter(|n| !n.is_empty()).unwrap_or_else(|| it.mob_type_id.replace('_', " ")),
+                    max_hp: pos(it.max_hp).unwrap_or(100.0),
+                    patrol_speed: pos(it.patrol_speed).unwrap_or(2.5).min(12.0),
+                    chase_speed: pos(it.chase_speed).unwrap_or(4.5).min(12.0),
+                    aggro_radius: pos(it.aggro_radius).unwrap_or(12.0).min(60.0),
+                    fov_deg: if boss { 360.0 } else { 120.0 },
+                    attack_range: pos(it.attack_range).unwrap_or(if boss { 4.0 } else { 2.0 }).min(20.0),
                     attack_damage: pos(it.attack_damage).unwrap_or(20.0),
                     attack_cooldown: pos(it.attack_cooldown).unwrap_or(2.0).max(0.3),
-                    attack_windup: if boss { 0.8 } else { 0.45 }, leash: if boss { 60.0 } else { 30.0 },
+                    attack_windup: pos(it.attack_windup).unwrap_or(if boss { 0.8 } else { 0.45 }).min(5.0),
+                    leash: if boss { 60.0 } else { 30.0 },
                     respawn_seconds: 30.0, xp_reward: if boss { 1000 } else { 50 }, is_boss: boss, flee_below: 0.0,
                 };
                 ctx.db.mob_definition().insert(d)
