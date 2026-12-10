@@ -59,6 +59,7 @@ In an MMORPG, **clients must never calculate mob AI or decide hit points**.
 |     - View cones, hearing, threat, attack slots, call for help, leash, flee       |
 |     - Telegraphed attacks (wind-up), boss movesets, enrage phases, respawn        |
 |     - Mob hits go through the host's damage_target (its blocks / armour / death)  |
+|     - Host statuses (stun/root/slow/silence); Returning mobs evade all damage     |
 |  3. Player hits: the HOST decides the damage, then calls hex::damage_mob()        |
 |  4. Pushes row updates & action events to subscribed clients via WebSockets       |
 +---------------------+---------------------------------------+---------------------+

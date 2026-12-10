@@ -29,7 +29,13 @@ pub fn target_position(ctx: &ReducerContext, id: Identity) -> Option<(String, Ve
 
 /// A mob's attack landed on `target`: apply YOUR defences (block, dodge frames, armour, buffs) and death.
 /// Return the damage really taken.
-pub fn damage_target(ctx: &ReducerContext, target: Identity, amount: f32, from: Vec3, mob_entity_id: u64) -> f32;
+/// `mob_type` / `skill` name the attack ("attack" or the skill name) so the host can add its statuses.
+pub fn damage_target(ctx: &ReducerContext, target: Identity, amount: f32, from: Vec3, mob_entity_id: u64,
+                     mob_type: &str, skill: &str) -> f32;
+
+/// The mob's statuses each tick: locked = no action at all (stun/knockdown/stagger), move_mult = speed
+/// (0 = rooted), silenced = plain attack only (no skills).
+pub fn mob_status(ctx: &ReducerContext, mob_entity_id: u64) -> HostMobStatus;
 
 /// A mob died (killer = whose hit killed it): XP, loot, quests.
 pub fn on_mob_killed(ctx: &ReducerContext, mob: &MobEntity, def: &MobDefinition, killer: Option<Identity>);

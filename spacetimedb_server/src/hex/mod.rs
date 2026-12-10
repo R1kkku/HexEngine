@@ -398,6 +398,9 @@ fn set_state(ctx: &ReducerContext, m: &mut Mob, s: MobState) {
     if m.state != s {
         m.state = s;
         m.state_since = ctx.timestamp;
+        if s == MobState::Returning {
+            crate::host::on_mob_returning(ctx, m.entity_id);   // the host drops its statuses on it (DoTs, roots...)
+        }
     }
 }
 
@@ -777,6 +780,11 @@ pub fn damage_mob(ctx: &ReducerContext, attacker: Identity, mob_id: u64, amount:
     if !amount.is_finite() || amount < 0.0 {
         return Err("bad damage".into());
     }
+    // walking home (leashed / lost its target): evades everything, no threat, so it can't be kited and farmed
+    if m.state == MobState::Returning {
+        action(ctx, &m, "evade", Some(attacker), 0.0, 0.0, 0.0);
+        return Ok(0.0);
+    }
     let dealt = amount.min(m.hp);
     m.hp -= dealt;
     add_threat(ctx, mob_id, attacker, dealt.max(1.0) * threat_mult.max(0.0));
@@ -964,6 +972,23 @@ fn tick_mob(ctx: &ReducerContext, mut m: Mob, def: &MobDefinition, targets: &[He
         return;
     }
 
+    // host statuses (2026-12-10): stunned / staggered / knocked down = nothing this tick (wind-up lost), rooted =
+    // no walking, slowed = slower, silenced = plain attacks only
+    let mut hs = crate::host::mob_status(ctx, m.entity_id);
+    if m.state == MobState::Returning {
+        // nothing stops the walk home (a stun / root can't pin it away from its spawn)
+        hs.locked = false;
+        hs.move_mult = 1.0;
+    }
+    if hs.locked {
+        m.pending_skill = None;
+        if m != before {
+            save(ctx, &m, Some(&before));
+        }
+        return;
+    }
+    let dt = dt * hs.move_mult.clamp(0.0, 2.0);
+
     // enrage phases (highest phase whose HP threshold is reached)
     let frac = if m.max_hp > 0.0 { m.hp / m.max_hp } else { 1.0 };
     let phases: Vec<MobEnrageDefinition> = ctx.db.mob_enrage_definition().by_type().filter(&m.mob_type_id).collect();
@@ -1028,14 +1053,15 @@ fn tick_mob(ctx: &ReducerContext, mut m: Mob, def: &MobDefinition, targets: &[He
                 m.hp = (m.hp + m.max_hp * 0.2 * dt).min(m.max_hp);
             }
         }
-        MobState::Attack => attack(ctx, &mut m, def, targets, obstacles, engaged, positions, speed_bonus, dmg_bonus),
+        MobState::Attack => attack(ctx, &mut m, def, targets, obstacles, engaged, positions, speed_bonus, dmg_bonus,
+                                   hs.move_mult.clamp(0.0, 2.0), hs.silenced),
         MobState::Normal | MobState::Alert => {
             if m.state == MobState::Alert && in_state >= ALERT_SECS {
                 set_state(ctx, &mut m, MobState::Normal);
             }
             let alert = m.state == MobState::Alert;
             if !look_for_targets(ctx, &mut m, def, targets, alert) {
-                patrol(ctx, &mut m, def, obstacles, positions);
+                patrol(ctx, &mut m, def, obstacles, positions, hs.move_mult.clamp(0.0, 2.0));
             }
         }
     }
@@ -1069,9 +1095,10 @@ fn look_for_targets(ctx: &ReducerContext, m: &mut Mob, def: &MobDefinition, targ
     true
 }
 
-fn patrol(ctx: &ReducerContext, m: &mut Mob, def: &MobDefinition, obstacles: &[ObstacleBox], positions: &[(u64, Vec3)]) {
+fn patrol(ctx: &ReducerContext, m: &mut Mob, def: &MobDefinition, obstacles: &[ObstacleBox], positions: &[(u64, Vec3)],
+          move_mult: f32) {
     let Some(sp) = ctx.db.mob_spawn().spawn_id().find(m.spawn_id) else { return };
-    let dt = TICK_SECS;
+    let dt = TICK_SECS * move_mult;
     if !sp.waypoints.is_empty() {
         let n = sp.waypoints.len() as i64;
         let idx = (m.waypoint_idx as i64).clamp(0, n - 1) as usize;
@@ -1115,8 +1142,9 @@ fn patrol(ctx: &ReducerContext, m: &mut Mob, def: &MobDefinition, obstacles: &[O
 
 #[allow(clippy::too_many_arguments)]
 fn attack(ctx: &ReducerContext, m: &mut Mob, def: &MobDefinition, targets: &[HexTarget], obstacles: &[ObstacleBox],
-          engaged: &[(Identity, u64)], positions: &[(u64, Vec3)], speed_bonus: f32, dmg_bonus: f32) {
-    let dt = TICK_SECS;
+          engaged: &[(Identity, u64)], positions: &[(u64, Vec3)], speed_bonus: f32, dmg_bonus: f32,
+          move_mult: f32, silenced: bool) {
+    let dt = TICK_SECS * move_mult;
     // leash: pulled too far from where the fight started -> walk home and forget everyone
     if m.position.h_dist(&m.anchor) > def.leash {
         m.target = None;
@@ -1151,12 +1179,13 @@ fn attack(ctx: &ReducerContext, m: &mut Mob, def: &MobDefinition, targets: &[Hex
             m.pending_skill = None;
             let (dmg, aoe) = skill_numbers(ctx, def, sid);
             let dmg = dmg * (1.0 + dmg_bonus);
+            let skill = skill_name(ctx, sid);
             if aoe > 0.0 {
                 for x in targets.iter().filter(|x| x.alive && x.position.h_dist(&m.position) <= aoe) {
-                    crate::host::damage_target(ctx, x.id, dmg, m.position, m.entity_id);
+                    crate::host::damage_target(ctx, x.id, dmg, m.position, m.entity_id, &m.mob_type_id, &skill);
                 }
             } else if dist <= def.attack_range + 0.75 {
-                crate::host::damage_target(ctx, t.id, dmg, m.position, m.entity_id);
+                crate::host::damage_target(ctx, t.id, dmg, m.position, m.entity_id, &m.mob_type_id, &skill);
             }
         }
         return;
@@ -1167,7 +1196,7 @@ fn attack(ctx: &ReducerContext, m: &mut Mob, def: &MobDefinition, targets: &[Hex
         let cd = def.attack_cooldown / (1.0 + speed_bonus);
         if since(ctx, m.last_attack) >= cd {
             m.last_attack = ctx.timestamp;
-            let moves: Vec<MobSkillDefinition> = {
+            let moves: Vec<MobSkillDefinition> = if silenced { Vec::new() } else {
                 let mut v: Vec<_> = ctx.db.mob_skill_definition().by_type().filter(&m.mob_type_id).collect();
                 v.sort_by_key(|s| s.order);
                 v
@@ -1196,6 +1225,59 @@ fn attack(ctx: &ReducerContext, m: &mut Mob, def: &MobDefinition, targets: &[Hex
     m.rotation_y = m.position.h_yaw_to(&t.position);
 }
 
+/// skill_id of a move; id 0 = "attack" (the type's plain attack).
+fn skill_name(ctx: &ReducerContext, sid: u64) -> String {
+    if sid == 0 {
+        return "attack".into();
+    }
+    ctx.db.mob_skill_definition().id().find(sid).map(|s| s.skill_id).unwrap_or_else(|| "attack".into())
+}
+
+/// The host's statuses on a mob (host::mob_status).
+pub struct HostMobStatus {
+    /// stunned / staggered / knocked down / knocked back: does nothing this tick, loses its wind-up
+    pub locked: bool,
+    /// walk speed x (0 = rooted)
+    pub move_mult: f32,
+    /// plain attacks only
+    pub silenced: bool,
+}
+
+pub fn mob_alive(ctx: &ReducerContext, id: u64) -> bool {
+    ctx.db.mob_entity().entity_id().find(id).map(|e| e.hp > 0.0).unwrap_or(false)
+}
+
+/// Walking home (Returning): immune to damage and to new host statuses.
+pub fn mob_evading(ctx: &ReducerContext, id: u64) -> bool {
+    ctx.db.mob_entity().entity_id().find(id).map(|e| e.state == MobState::Returning).unwrap_or(false)
+}
+
+pub fn mob_position(ctx: &ReducerContext, id: u64) -> Option<Vec3> {
+    ctx.db.mob_entity().entity_id().find(id).filter(|e| e.hp > 0.0).map(|e| e.position)
+}
+
+/// Host-forced move (knockback / pull), obstacles respected.
+pub fn set_mob_position(ctx: &ReducerContext, id: u64, to: Vec3) {
+    let Some(mut m) = load(ctx, id) else { return };
+    if !to.h_finite() || m.state == MobState::Death {
+        return;
+    }
+    let obstacles: Vec<ObstacleBox> = ctx.db.obstacle_box().by_zone().filter(&m.zone).collect();
+    let before = m.clone();
+    m.position = avoid_obstacles(to, &obstacles);
+    save(ctx, &m, Some(&before));
+}
+
+/// Host interrupt (stagger / stun): the telegraphed attack is lost.
+pub fn interrupt(ctx: &ReducerContext, id: u64) {
+    let Some(mut m) = load(ctx, id) else { return };
+    if m.pending_skill.is_some() {
+        let before = m.clone();
+        m.pending_skill = None;
+        save(ctx, &m, Some(&before));
+    }
+}
+
 /// (damage, aoe radius) of a move; id 0 = the type's plain attack.
 fn skill_numbers(ctx: &ReducerContext, def: &MobDefinition, sid: u64) -> (f32, f32) {
     if sid == 0 {
@@ -1206,6 +1288,9 @@ fn skill_numbers(ctx: &ReducerContext, def: &MobDefinition, sid: u64) -> (f32, f
 
 /// One movement step toward `goal`: obstacles pushed out, other mobs kept `SEPARATION` apart, facing the motion.
 fn walk(m: &mut Mob, goal: &Vec3, max_step: f32, obstacles: &[ObstacleBox], positions: &[(u64, Vec3)]) {
+    if max_step <= 0.0 {
+        return;                                   // rooted (host status): not even pushed by its neighbours
+    }
     let mut next = m.position.h_step(goal, max_step);
     for (id, p) in positions {
         if *id == m.entity_id {

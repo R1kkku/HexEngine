@@ -363,6 +363,8 @@ func handle_server_action(action_type: String, damage: float = 0.0, aoe_radius: 
 			_play_animation("idle", 0.0)
 		"hit":
 			_spawn_floating_damage_number(damage)
+		"evade":                                   # walking home: immune (server)
+			_spawn_floating_damage_number(0.0, "Evade")
 		"flinch":
 			if Time.get_ticks_msec() / 1000.0 >= _attack_busy_until:
 				_play_animation("hit", 0.08)
@@ -407,7 +409,7 @@ func _spawn_enrage_flash() -> void:
 	print("[BOSS] %s transitioned to Phase %d!" % [name, enrage_phase + 1])
 
 
-func _spawn_floating_damage_number(damage_amt: float) -> void:
+func _spawn_floating_damage_number(damage_amt: float, text := "") -> void:
 	if is_culled:
 		return
 		
@@ -415,8 +417,8 @@ func _spawn_floating_damage_number(damage_amt: float) -> void:
 	float_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	float_label.font_size = 42 if is_boss else 36
 	float_label.outline_size = 8
-	float_label.modulate = Color(1.0, 0.9, 0.1)
-	float_label.text = "-%d" % roundi(damage_amt)
+	float_label.modulate = Color(0.75, 0.85, 1.0) if text != "" else Color(1.0, 0.9, 0.1)
+	float_label.text = text if text != "" else "-%d" % roundi(damage_amt)
 	float_label.position = Vector3(randf_range(-0.5, 0.5), 2.8 if is_boss else 2.4, randf_range(-0.5, 0.5))
 	add_child(float_label)
 	

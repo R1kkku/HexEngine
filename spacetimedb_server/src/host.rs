@@ -2,7 +2,7 @@
 //! implementation; a game writes its own `host.rs` with the same functions over its own player tables.
 use spacetimedb::{Identity, ReducerContext, Table};
 
-use crate::hex::{HexTarget, MobDefinition, MobEntity, Vec3};
+use crate::hex::{HostMobStatus, HexTarget, MobDefinition, MobEntity, Vec3};
 use crate::{demo_player, loot_event, LootEvent};
 
 /// Everyone mobs of `zone` may see, chase and hit.
@@ -26,7 +26,8 @@ fn present(ctx: &ReducerContext, p: &crate::DemoPlayer) -> bool {
 
 /// A mob hit `target` for `amount`. The host applies its own defences (block, dodge, armour...) and death.
 /// Returns the damage really taken.
-pub fn damage_target(ctx: &ReducerContext, target: Identity, amount: f32, _from: Vec3, _mob_entity_id: u64) -> f32 {
+pub fn damage_target(ctx: &ReducerContext, target: Identity, amount: f32, _from: Vec3, _mob_entity_id: u64,
+                     _mob_type: &str, _skill: &str) -> f32 {
     let Some(mut p) = ctx.db.demo_player().identity().find(target) else { return 0.0 };
     if p.hp <= 0.0 {
         return 0.0;
@@ -36,6 +37,14 @@ pub fn damage_target(ctx: &ReducerContext, target: Identity, amount: f32, _from:
     ctx.db.demo_player().identity().update(p);
     taken
 }
+
+/// Statuses on a mob this tick. The demo has none (no stun / root / slow / silence): a game returns its own.
+pub fn mob_status(_ctx: &ReducerContext, _mob_entity_id: u64) -> HostMobStatus {
+    HostMobStatus { locked: false, move_mult: 1.0, silenced: false }
+}
+
+/// A mob switched to Returning (evade: walking home, immune). A game drops its DoTs / roots on it here.
+pub fn on_mob_returning(_ctx: &ReducerContext, _mob_entity_id: u64) {}
 
 /// Rewards when a mob dies (killer = the player whose hit killed it).
 pub fn on_mob_killed(ctx: &ReducerContext, mob: &MobEntity, def: &MobDefinition, killer: Option<Identity>) {

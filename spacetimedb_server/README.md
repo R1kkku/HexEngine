@@ -23,6 +23,12 @@ src/lib.rs        the demo module: a small player table, movement, server-decide
   blocks, dodges, armour and death rules apply.
 - **Clients see a slim row.** `mob_entity` (position, state, HP, target, phase) is public. The AI memory
   (`mob_brain`) and the threat table (`mob_threat`) are private.
+- **Statuses + evade.** `host::mob_status` is polled each tick (locked = stun/knockdown, move_mult = slow/root,
+  silenced = plain attacks only); the demo host returns no statuses. A mob in the Returning state (leashed or
+  lost its target) evades: `damage_mob` returns 0, adds no threat and sends an `evade` action (clients show
+  "Evade"), stun/root are ignored while it walks home, and `host::on_mob_returning` lets the game drop its
+  DoTs and roots. Hosts may also use the pub helpers `mob_alive`, `mob_evading`, `mob_position`,
+  `set_mob_position` (knockback) and `interrupt` (cancel a wind-up).
 
 ## AI
 
