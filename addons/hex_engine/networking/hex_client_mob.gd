@@ -419,6 +419,13 @@ func _spawn_floating_damage_number(damage_amt: float, text := "") -> void:
 	float_label.outline_size = 8
 	float_label.modulate = Color(0.75, 0.85, 1.0) if text != "" else Color(1.0, 0.9, 0.1)
 	float_label.text = text if text != "" else "-%d" % roundi(damage_amt)
+	# the game marks its own hits with the element matchup style (weak / neutral / resist, onw_number_style meta)
+	if text == "" and has_meta("onw_number_style"):
+		var sty: Dictionary = get_meta("onw_number_style")
+		if Time.get_ticks_msec() - int(sty.get("at", 0)) < 1500:
+			float_label.modulate = sty.get("color", float_label.modulate)
+			if String(sty.get("mark", "")) != "":
+				float_label.text += " " + String(sty.mark)
 	float_label.position = Vector3(randf_range(-0.5, 0.5), 2.8 if is_boss else 2.4, randf_range(-0.5, 0.5))
 	add_child(float_label)
 	
